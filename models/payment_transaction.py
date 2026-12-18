@@ -16,6 +16,34 @@ from odoo.addons.payment_clover.controllers.main import CloverController
 _logger = logging.getLogger(__name__)
 
 
+
+def clover_order_items(lines, charge_minor, currency, reference):
+    """Clover order line items for [(name, line_total_in_cents, quantity)] that add up to the charge.
+
+    Clover multiplies an item's `amount` by its `quantity`, so `amount` must be the UNIT price.
+    Sending the line total with quantity 2 doubled the Clover order (12/2026: 2 NYE tickets → $40
+    order, $20 charge → Odoo rejected the payment and no tickets were issued). A line whose total
+    doesn't split into whole cents goes as one item with the count in the description. If the items
+    can't add up to exactly the charge (partial payment, discounts), one item for the charge is sent.
+    """
+    fallback = [{"description": (reference or "Payment")[:127], "currency": currency,
+                 "amount": charge_minor, "quantity": 1}]
+    items = []
+    for name, total, qty in lines:
+        desc = (name or "Line item").replace("\n", " ")
+        qty = qty or 1
+        n = int(round(qty)) if qty == int(round(qty)) else 1
+        if n > 1 and total % n == 0:
+            items.append({"description": desc[:127], "currency": currency, "amount": total // n, "quantity": n})
+        else:
+            if n > 1:
+                desc = "%s x %s" % (n, desc)
+            items.append({"description": desc[:127], "currency": currency, "amount": total, "quantity": 1})
+    if not items or any(i["amount"] <= 0 for i in items) or \
+            sum(i["amount"] * i["quantity"] for i in items) != charge_minor:
+        return fallback
+    return items
+
 class PaymentTransaction(models.Model):
     """Extend payment.transaction with Clover charge processing.
 
@@ -182,6 +210,17 @@ class PaymentTransaction(models.Model):
                 amount, self.currency_id
             )
 
+        cur = self.currency_id.name.lower()
+
+        def _fallback():
+            return clover_order_items([], _to_minor(self.amount), cur, self.reference)
+
+        def _checked(lines):
+            return clover_order_items(lines, _to_minor(self.amount), cur, self.reference)
+
+        def _item(name, line_total, qty):
+            return (name, _to_minor(line_total), qty)
+
         # 1) Terminal — single item using the cashier-supplied description.
         # Clover's per-item field is `description` (NOT `name`); using
         # `name` would be silently ignored and the line would render as
@@ -202,16 +241,9 @@ class PaymentTransaction(models.Model):
                 lambda l: l.display_type == "product"
             )
             if product_lines:
-                items = []
-                for line in product_lines:
-                    items.append({
-                        "description": (line.name or line.product_id.display_name
-                                 or "Line item")[:127],
-                        "currency": self.currency_id.name.lower(),
-                        "amount": _to_minor(line.price_total),
-                        "quantity": int(line.quantity) if line.quantity else 1,
-                    })
-                return items
+                return _checked([
+                    _item(line.name or line.product_id.display_name, line.price_total, line.quantity)
+                    for line in product_lines])
 
         # 3) Sale order lines (sale module adds sale_order_ids)
         if hasattr(self, "sale_order_ids") and self.sale_order_ids:
@@ -220,24 +252,12 @@ class PaymentTransaction(models.Model):
                 lambda l: not l.display_type
             )
             if order_lines:
-                items = []
-                for line in order_lines:
-                    items.append({
-                        "description": (line.name or line.product_id.display_name
-                                 or "Line item")[:127],
-                        "currency": self.currency_id.name.lower(),
-                        "amount": _to_minor(line.price_total),
-                        "quantity": int(line.product_uom_qty) if line.product_uom_qty else 1,
-                    })
-                return items
+                return _checked([
+                    _item(line.name or line.product_id.display_name, line.price_total, line.product_uom_qty)
+                    for line in order_lines])
 
         # 4) Fallback — single generic item
-        return [{
-            "description": (self.reference or "Payment")[:127],
-            "currency": self.currency_id.name.lower(),
-            "amount": _to_minor(self.amount),
-            "quantity": 1,
-        }]
+        return _fallback()
 
     def _clover_create_order(self):
         """Create a Clover Order with real line items and return its ID.

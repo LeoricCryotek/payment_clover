@@ -454,13 +454,6 @@
         </field>
     </record>
 
-    <menuitem id="menu_clover_unassigned_tips"
-              name="Unassigned Tips"
-              parent="menu_clover_sales_root"
-              action="clover_tip_unassigned_action"
-              sequence="25"
-              groups="payment_clover.group_clover_admin"/>
-
     <!-- ================================================================ -->
     <!-- Sync Now server action + menu binding                            -->
     <!-- ================================================================ -->
@@ -486,6 +479,13 @@
               action="clover_sale_action"
               sequence="10"
               groups="payment_clover.group_clover_user"/>
+
+    <menuitem id="menu_clover_unassigned_tips"
+              name="Unassigned Tips"
+              parent="menu_clover_sales_root"
+              action="clover_tip_unassigned_action"
+              sequence="25"
+              groups="payment_clover.group_clover_admin"/>
 
     <menuitem id="menu_clover_tips"
               name="Tips"
